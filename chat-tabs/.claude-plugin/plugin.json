@@ -1,0 +1,6 @@
+{
+  "name": "chat-tabs",
+  "version": "0.2.0",
+  "description": "Chrome-style chat tabs on the message box",
+  "types": "./types/index.d.ts"
+}

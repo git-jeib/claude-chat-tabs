@@ -1,0 +1,5 @@
+{
+  "name": "my-chat-tabs",
+  "owner": { "name": "me" },
+  "plugins": [{ "name": "chat-tabs", "source": "./chat-tabs", "description": "Chrome-style chat tabs on the message box" }]
+}
