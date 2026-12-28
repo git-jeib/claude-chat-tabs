@@ -873,3 +873,19 @@ test('a working chat and a done one have a dot, a quiet one has none', async ($,
   expect(JSON.stringify(dots[1])).toContain(colorsOf(false).done)
   await ui.unmount()
 })
+
+for (const isClosed of [false, true]) test(`a tab in ${isClosed ? "a closed" : "an open"} group shows its dot`, async ($, on) => {
+  mock.store(on)
+  const tabs = ['a1', 'b2', 'c3'].map(id => ({ id: `local_${id}`, title: `Chat ${id}` }))
+  const held: Record<string, unknown> = {
+    tabs: { shape: 'tabs-1', value: tabs }, current: { shape: 'current-1', value: 'local_c3' },
+    groups: { shape: 'groups-1', value: [{ id: 'g', name: 'g1', color: '#2563eb', isClosed, members: ['local_a1'] }] },
+    marks: { shape: 'marks-1', value: { local_a1: 'working', local_b2: 'done' } },
+  }
+  on('state.get', (_, e) => ({ value: { value: held[e.key], version: 1 } }) as never)
+  on('ui.message', () => ({}))
+  const ui = await $.ui.mount({ plugin: 'chat-tabs', component: 'BesidePrompt', requestId: 'beside', surface: 'desktop', props: { maxColumns: 31, floatRows: 14, floatColumns: 171, isWorking: false, view: {} } })
+  await ui.advance(200)
+  expect((await ui.findAll({ type: 'Text', text: /●/, in: 'strip' })).length).toBe(2)
+  await ui.unmount()
+})

@@ -67,6 +67,9 @@ export type Item =
   | { kind: 'tab'; id: string; tab: Chat; color?: string; x: number; width: number }
 
 const GROUP_NAME = 14
+// A closed group keeps room after its name for the dot of the tabs in it.
+const nameWidth = (part: { group: Group; label: string }) => part.label.length + 4 + (part.group.isClosed ? 1 : 0)
+
 type Part = { group: Group; label: string } | { tab: Chat; color?: string }
 
 // Tabs in order, each group's tabs together behind its name, wherever its first tab is.
@@ -89,11 +92,11 @@ const partsOf = (tabs: Chat[], groups: Group[], current: string, width: number) 
       if (!group.isClosed || member.id === current) parts.push({ tab: member, color: group.color })
     }
   }
-  const names = parts.reduce((sum, part) => sum + ('group' in part ? part.label.length + 4 : 0), 0)
+  const names = parts.reduce((sum, part) => sum + ('group' in part ? nameWidth(part) : 0), 0)
   const count = parts.filter(part => 'tab' in part).length
   // Like Chrome: tabs shrink as more open.
   const step = Math.max(7, Math.min(NAME + 5, Math.floor((width - ENDS - names) / Math.max(1, count))))
-  const sizeOf = (part: Part | undefined) => (!part ? 0 : 'group' in part ? part.label.length + 4 : step)
+  const sizeOf = (part: Part | undefined) => (!part ? 0 : 'group' in part ? nameWidth(part) : step)
   return { parts, sizeOf }
 }
 
@@ -198,11 +201,19 @@ export const drawBar = ({ Box, Text }: Pick<Elements['desktop'], 'Box' | 'Text'>
         {items.map(item => {
           const left = leftOf(item)
           if (item.kind === 'group') {
+            // Closed, its name speaks for the tabs out of sight: one at work comes first.
+            const inside = item.group.isClosed ? item.group.members.filter(id => id !== current).map(id => marks[id]) : []
+            const state = inside.includes('working') ? 'working' : inside.includes('done') ? 'done' : undefined
             return (
-              <Box position="absolute" top={0} left={left} width={item.width} height={TAB_ROWS} alignItems="center" paddingLeft={1} flexShrink={0}>
-                <Box width={item.width - 2} height={1} paddingLeft={1} backgroundColor={mix(item.group.color, GROUP_SHADE, glowOf(item.id) * 0.3)}>
+              <Box position="absolute" top={0} left={left} width={item.width} height={TAB_ROWS} flexDirection="row" alignItems="center" paddingLeft={1} flexShrink={0}>
+                <Box width={item.label.length + 2} flexShrink={0} height={1} paddingLeft={1} backgroundColor={mix(item.group.color, GROUP_SHADE, glowOf(item.id) * 0.3)}>
                   <Text color={ON_GROUP} wrap="truncate-end">{item.label}</Text>
                 </Box>
+                {state && (
+                  <Box width={1.5} paddingLeft={0.5} flexShrink={0}>
+                    <Text color={state === 'done' ? color.done : mix(color.rest, color.working, pulse)}>●</Text>
+                  </Box>
+                )}
               </Box>
             )
           }

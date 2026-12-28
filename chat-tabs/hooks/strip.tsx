@@ -135,7 +135,8 @@ const Strip: ClientModule<StripProps, Hover> = (props, surface) => {
     })
   }
   // Only while a dot of a working chat is in view is there something to draw again and again.
-  const isPulsing = !surface.isMotionReduced && items.some(one => marks[one.id] === 'working')
+  const isPulsing = !surface.isMotionReduced && items.some(one =>
+    (one.kind === 'group' && one.group.isClosed ? one.group.members : [one.id]).some(id => marks[id] === 'working'))
   if (isPulsing) stopPulse ??= surface.every(60, () => surface.state && surface.setState({ ...surface.state }))
   else {
     stopPulse?.()
