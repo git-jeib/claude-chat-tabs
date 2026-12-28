@@ -1,7 +1,7 @@
 import type { ClientModule } from 'claude-code'
 
 import type { Chat, Drop, Group, StripProps } from '../types'
-import { CHEVRON, CLOSE, drawBar, FIND, HIDE, layOut, NEW, PLUS, ROOM, SEARCH, TAB_ROWS } from './bar'
+import { CHEVRON, CLOSE, drawBar, FIND, HIDE, layOut, NEW, PLUS, ROOM, SEARCH, skipOf, TAB_ROWS } from './bar'
 import type { Item } from './bar'
 import { EASE_MS } from './mix'
 import { move } from './move'
@@ -49,6 +49,8 @@ let stopFold: (() => void) | undefined
 // Slid down, and waiting for the hooks module to say it is hidden.
 let isLeaving = false
 let stopPick: (() => void) | undefined
+const PULSE_MS = 1400
+let stopPulse: (() => void) | undefined
 // Waits for a drag to stay still. `restX` is where it last did not.
 let stopRest: (() => void) | undefined
 let restX = 0
@@ -60,7 +62,7 @@ const rowOf = (items: Item[]) => items.filter(one => one.kind === 'tab').map(one
 const madeUp = (members: string[]): Group => ({ id: 'made-up', name: 'g1', color: '', isClosed: false, members })
 
 const Strip: ClientModule<StripProps, Hover> = (props, surface) => {
-  const { tabs, groups, problem, isHidden } = props
+  const { tabs, groups, problem, isHidden, isDark, marks } = props
   const tell = (data: Parameters<typeof surface.post>[0]) => {
     toldAt = Date.now()
     surface.post(data)
@@ -94,7 +96,9 @@ const Strip: ClientModule<StripProps, Hover> = (props, surface) => {
     }
   }
 
-  const items = isHidden ? [] : layOut(tabs, groups, current, width)
+  // One number for every layout of this drawing, so a drag moves tabs and not the whole row.
+  const skip = skipOf(tabs, groups, current, width)
+  const items = isHidden ? [] : layOut(tabs, groups, current, width, skip)
   const held = state.drag?.isMoved ? state.drag : undefined
   if (!surface.state) {
     shownAt.clear()
@@ -106,6 +110,7 @@ const Strip: ClientModule<StripProps, Hover> = (props, surface) => {
     isLeaving = false
     clicked = undefined
     stopPick = undefined
+    stopPulse = undefined
     stopRest = undefined
     toldFit = ''
     stopFit = undefined
@@ -129,6 +134,14 @@ const Strip: ClientModule<StripProps, Hover> = (props, surface) => {
       surface.post({ act: 'fit', left: start - ROOM, width: width + 0.3 })
     })
   }
+  // Only while a dot of a working chat is in view is there something to draw again and again.
+  const isPulsing = !surface.isMotionReduced && items.some(one => marks[one.id] === 'working')
+  if (isPulsing) stopPulse ??= surface.every(60, () => surface.state && surface.setState({ ...surface.state }))
+  else {
+    stopPulse?.()
+    stopPulse = undefined
+  }
+  const pulse = isPulsing ? 0.6 + 0.4 * Math.cos((Date.now() % PULSE_MS) / PULSE_MS * 2 * Math.PI) : 1
   const itemAt = (x: number) => items.find(one => x >= one.x && x < one.x + one.width)
 
   // Inside its own group a tab passes another once its edge is over that one's middle, so it
@@ -277,7 +290,7 @@ const Strip: ClientModule<StripProps, Hover> = (props, surface) => {
   goal = new Map(items.map(item => [item.id, item.x]))
   if (moving?.drop) {
     const next = move(tabs, groups, moving.id, moving.drop, madeUp)
-    const places = new Map(layOut(next.tabs, next.groups, current, width).map(item => [item.id, item.x]))
+    const places = new Map(layOut(next.tabs, next.groups, current, width, skip).map(item => [item.id, item.x]))
     // Whatever has no place in the new layout, such as an emptied group, is left out.
     goal = new Map(
       items.flatMap(({ id, x }): [string, number][] => {
@@ -375,12 +388,15 @@ const Strip: ClientModule<StripProps, Hover> = (props, surface) => {
     const item = itemAt(x)
     const over = item?.id ?? (x >= plusAt ? NEW : x >= findAt ? SEARCH : x >= 0 && x < CHEVRON ? HIDE : '')
     const drag = (surface.state ?? state).drag
+    // How far the pointer is from the strip's right and bottom ends: with that the windows find
+    // the strip on the screen, whatever else the app shows beside or under it.
+    const spot: Record<string, number> = event.fine ? { right: width + 0.3 - fine, down: top + TAB_ROWS - event.fine.y } : {}
 
     if (event.type === 'down') {
       if (event.button === 'right') return
       if (item?.kind === 'tab') {
         if (event.button === 'middle' || x - item.x >= item.width - CLOSE) {
-          tell({ act: 'close', id: item.id })
+          tell({ act: 'close', id: item.id, ...spot })
           return
         }
       }
@@ -388,7 +404,7 @@ const Strip: ClientModule<StripProps, Hover> = (props, surface) => {
       const at = fine
       if (item) hover(over, { id: item.id, from: at, grab: at - item.x, x: at, isMoved: false })
       else if (over === NEW) tell({ act: 'new' })
-      else if (over === SEARCH) tell({ act: 'search' })
+      else if (over === SEARCH) tell({ act: 'search', ...spot })
       else if (over === HIDE) hide()
       return
     }
@@ -404,7 +420,7 @@ const Strip: ClientModule<StripProps, Hover> = (props, surface) => {
         : held.kind === 'tab' ? dropOf(dropped) : groupDropAt(held.id, dropped.x - drag.grab)
       if (to) {
         const next = move(tabs, groups, drag.id, to, madeUp)
-        hold = { id: drag.id, drop: to, from: order, to: rowOf(layOut(next.tabs, next.groups, current, width)), until: Date.now() + 800 }
+        hold = { id: drag.id, drop: to, from: order, to: rowOf(layOut(next.tabs, next.groups, current, width, skipOf(next.tabs, next.groups, current, width))), until: Date.now() + 800 }
       }
       const last = surface.state ?? state
       const isPick = !drag.isMoved && held?.kind === 'tab'
@@ -425,7 +441,7 @@ const Strip: ClientModule<StripProps, Hover> = (props, surface) => {
         }
       } else if (!drag.isMoved) {
         // The picture for the switch is taken a few frames later, with this one active.
-        tell({ act: 'open', id: held.id })
+        tell({ act: 'open', id: held.id, ...spot })
         // Still here after this long: the chat did not open.
         stopPick?.()
         stopPick = surface.every(5000, () => {
@@ -479,6 +495,9 @@ const Strip: ClientModule<StripProps, Hover> = (props, surface) => {
     current,
     problem,
     isHidden,
+    isDark,
+    marks,
+    pulse,
     width,
     fold,
   })

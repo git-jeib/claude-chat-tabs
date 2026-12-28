@@ -1,13 +1,10 @@
 import type { ClientModule } from 'claude-code'
 
+import { colorsOf } from './bar'
 import { EASE_MS, mix } from './mix'
 
-const PAGE = '#ffffff'
-const GROUND = '#f4f4f5'
-const INK = '#71717a'
-
 // The hovered tab's full name. Each tab gets a new instance, so each fades in.
-const Tip: ClientModule<{ title: string; width: number }, number> = (props, surface) => {
+const Tip: ClientModule<{ title: string; width: number; isDark: boolean }, number> = (props, surface) => {
   const { Box, Text } = surface.elements
   if (surface.state === undefined) {
     const start = Date.now()
@@ -18,11 +15,12 @@ const Tip: ClientModule<{ title: string; width: number }, number> = (props, surf
       if (amount === 1) stop()
     })
   }
-  const ground = mix(PAGE, GROUND, surface.state ?? 0)
+  const { page, tip, dim } = colorsOf(props.isDark)
+  const ground = mix(page, tip, surface.state ?? 0)
 
   return (
     <Box width={props.width} height={1} paddingLeft={1} backgroundColor={ground}>
-      <Text color={mix(PAGE, INK, surface.state ?? 0)} wrap="truncate-end">{props.title}</Text>
+      <Text color={mix(page, dim, surface.state ?? 0)} wrap="truncate-end">{props.title}</Text>
     </Box>
   )
 }

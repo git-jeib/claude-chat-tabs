@@ -18,12 +18,17 @@ export type Answer = { number: number; step: 'busy' | 'done' | 'failed'; hits: H
 /** Where the strip really fits on the message box, from the place worked out for it, in columns. */
 export type Fit = { left: number; width: number }
 
+/** What a chat is at: `done` has something new to look at. A quiet chat has none. */
+export type Mark = 'working' | 'done'
+
 export type StripProps = {
   tabs: Chat[]
   groups: Group[]
   current: string
   problem: string
   isHidden: boolean
+  isDark: boolean
+  marks: Record<string, Mark>
   width: number
 }
 
@@ -34,6 +39,8 @@ declare module 'claude-code' {
       groups: Shaped<Group[]>
       current: Shaped<string>
       isHidden: Shaped<boolean>
+      isDark: Shaped<boolean>
+      marks: Shaped<Record<string, Mark>>
       isSearching: Shaped<boolean>
       hint: Shaped<Hint>
       fit: Shaped<Fit>

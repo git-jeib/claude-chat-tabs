@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import type { Group } from '../types'
-import { ROOM } from './bar'
+import { colorsOf, layOut, ROOM, skipOf } from './bar'
 import { move } from './move'
 
 test('the strip draws, + starts a chat, and the icon opens search', async ($, on) => {
@@ -771,4 +771,105 @@ test('a search does not wait for the app\'s text search, nor for one slow helper
   expect(answer?.step).toBe('done')
   expect(answer?.hits.map(one => one.id)).toEqual(['chat-1'])
   await strip.unmount()
+})
+
+test('the app\'s dark mode turns the tabs dark', async ($, on) => {
+  const kept: Record<string, unknown> = { tabs: [{ id: 'local_a1', title: 'Fish Map' }], groups: [] }
+  on('store.get', (_, e) => ({ value: kept[e.key] }) as never)
+  on('store.set', (_, e) => {
+    kept[e.key] = e.value
+    return { value: undefined } as never
+  })
+  const held: Record<string, unknown> = {}
+  on('state.get', (_, e) => ({ value: { value: held[e.key], version: 1 } }) as never)
+  on('state.set', (_, e) => {
+    held[e.key] = e.value
+    return { value: { isSet: true, version: 2 } } as never
+  })
+  on('ui.message', () => ({}))
+  on('session.start', () => ({ cwd: 'C:/temp' }) as never)
+  mock.clock(on)
+  on('session.id', () => ({ value: 'one' }) as never)
+  on('mcp.call', () => ({ value: { isError: false, content: [{ type: 'text', text: '{"id":"local_a1","title":"Fish Map"}' }] } }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('env.get', (_, e) => ({ value: e.name === 'APPDATA' ? 'C:\\Roaming' : undefined }) as never)
+  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 5, isLink: false } }) as never)
+  const ran: string[] = []
+  on('process.run', (_, e) => {
+    ran.push(e.argv.join(' '))
+    return { value: { exitCode: 0, stdout: '\t"userThemeMode": "dark",\r\n', stderr: '' } } as never
+  })
+  await $.session.start({ cwd: 'C:/temp' } as never)
+  await new Promise<void>(resolve => setTimeout(resolve, 50))
+  expect(kept.isDark).toBe(true)
+  expect(ran.length).toBe(1)
+  const ui = await $.ui.mount({
+    plugin: 'chat-tabs',
+    component: 'BesidePrompt',
+    requestId: 'beside',
+    surface: 'desktop',
+    props: { maxColumns: 31, floatRows: 14, floatColumns: 171, isWorking: false, view: {} },
+  })
+  await ui.advance(50)
+  expect(JSON.stringify(await ui.find({ type: 'Text', text: /Fish Map/, in: 'strip' }))).toContain(colorsOf(true).ink)
+  await ui.unmount()
+})
+
+test('with more tabs than fit, the one being read is always there', () => {
+  const list = Array.from({ length: 40 }, (_, i) => ({ id: `local_${i}`, title: `Chat ${i}` }))
+  const group = { id: 'group-1', name: 'g1', color: '#2563eb', isClosed: false, members: ['local_20', 'local_21', 'local_22'] }
+  for (const sets of [[], [group]]) {
+    for (const one of list) {
+      const shown = layOut(list, sets, one.id, 74.9, skipOf(list, sets, one.id, 74.9)).map(item => item.id)
+      expect(shown).toContain(one.id)
+      // A click on the last one brings the next into view.
+      const after = list[list.indexOf(one) + 1]
+      if (after) expect(shown.includes(after.id) || shown.includes('group-1')).toBe(true)
+    }
+  }
+  expect(skipOf(list.slice(0, 4), [], 'local_3', 74.9)).toBe(0)
+})
+
+test('a working chat and a done one have a dot, a quiet one has none', async ($, on) => {
+  const kept: Record<string, unknown> = { tabs: ['a1', 'b2', 'c3', 'd4'].map(id => ({ id: `local_${id}`, title: `Chat ${id}` })), groups: [] }
+  on('store.get', (_, e) => ({ value: kept[e.key] }) as never)
+  on('store.set', (_, e) => {
+    kept[e.key] = e.value
+    return { value: undefined } as never
+  })
+  const held: Record<string, unknown> = {}
+  on('state.get', (_, e) => ({ value: { value: held[e.key], version: 1 } }) as never)
+  on('state.set', (_, e) => {
+    held[e.key] = e.value
+    return { value: { isSet: true, version: 2 } } as never
+  })
+  on('ui.message', () => ({}))
+  on('session.start', () => ({ cwd: 'C:/temp' }) as never)
+  on('session.id', () => ({ value: 'one' }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  const clock = mock.clock(on)
+  let asked = 0
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'list_sessions') asked += 1
+    const own = { sessionId: 'local_a1', title: 'Chat a1', state: 'working' }
+    const others = [{ sessionId: 'local_b2', state: 'unread' }, { sessionId: 'local_c3', state: 'idle' }, { sessionId: 'local_d4', state: 'working' }]
+    return { value: { isError: false, content: [{ type: 'text', text: JSON.stringify(e.tool === 'list_sessions' ? others : own) }] } } as never
+  })
+  await $.session.start({ cwd: 'C:/temp' } as never)
+  await clock.advance(1600)
+  await new Promise<void>(resolve => setTimeout(resolve, 30))
+  expect(JSON.stringify(held.marks)).toContain('{"local_a1":"working","local_b2":"done","local_d4":"working"}')
+  expect(asked).toBe(1)
+  const ui = await $.ui.mount({
+    plugin: 'chat-tabs',
+    component: 'BesidePrompt',
+    requestId: 'beside',
+    surface: 'desktop',
+    props: { maxColumns: 31, floatRows: 14, floatColumns: 171, isWorking: false, view: {} },
+  })
+  await ui.advance(200)
+  const dots = await ui.findAll({ type: 'Text', text: /●/, in: 'strip' })
+  expect(dots.length).toBe(3)
+  expect(JSON.stringify(dots[1])).toContain(colorsOf(false).done)
+  await ui.unmount()
 })

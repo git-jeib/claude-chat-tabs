@@ -23,6 +23,8 @@ public static class Win {
   }
   public static bool DidOpen() { return opening != null && opening.Join(900) && isOpened; }
   [StructLayout(LayoutKind.Sequential)] public struct Rect { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct Dot { public int X, Y; }
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out Dot p);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int what, out Rect r, int size);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -43,11 +45,11 @@ function Send-Line($data) { try { $out.WriteLine((ConvertTo-Json $data -Compress
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   Title="Find a chat" Width="640" Height="522" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
   ShowInTaskbar="False" Topmost="True" ResizeMode="NoResize" WindowStartupLocation="Manual" Opacity="0" FontFamily="Consolas" UseLayoutRounding="True">
-  <Border Margin="20" VerticalAlignment="Bottom" Background="#FAFAFA" BorderBrush="#E4E4E7" BorderThickness="1,1,1,0" CornerRadius="12,12,0,0">
+  <Border x:Name="Card" Margin="20" VerticalAlignment="Bottom" Background="#FAFAFA" BorderBrush="#E4E4E7" BorderThickness="1,1,1,0" CornerRadius="12,12,0,0">
     <StackPanel>
       <Grid Height="34">
         <Grid.ColumnDefinitions><ColumnDefinition Width="38"/><ColumnDefinition/><ColumnDefinition Width="16"/></Grid.ColumnDefinitions>
-        <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="#8F8F98" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        <TextBlock x:Name="Glass" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="#8F8F98" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         <TextBlock x:Name="Hint" Grid.Column="1" Text="Describe a chat, like: projects i did yesterday" FontSize="14.4" Foreground="#A1A1AA" VerticalAlignment="Center" Margin="2,0,0,0" IsHitTestVisible="False"/>
         <TextBox x:Name="Field" Grid.Column="1" FontSize="14.4" Foreground="#09090B" Background="Transparent" BorderThickness="0" Padding="0" VerticalContentAlignment="Center" MaxLength="500" FocusVisualStyle="{x:Null}" AutomationProperties.Name="Describe a chat"/>
       </Grid>
@@ -64,12 +66,39 @@ function Send-Line($data) { try { $out.WriteLine((ConvertTo-Json $data -Compress
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 $field = $win.FindName('Field'); $hint = $win.FindName('Hint'); $track = $win.FindName('Track')
 $bar = $win.FindName('Bar'); $fold = $win.FindName('Fold'); $list = $win.FindName('Found')
+$card = $win.FindName('Card'); $glass = $win.FindName('Glass')
 $brush = New-Object System.Windows.Media.BrushConverter
 $script:file = Join-Path ([IO.Path]::GetTempPath()) "chat-tabs-search-$PID.json"
 $script:number = 0; $script:asked = ''; $script:seen = ''; $script:isClosing = $false; $script:wasFront = $false; $script:isCover = $false; $script:most = 430
 
-# The tabs' own gray.
-$rest = [Windows.Media.Color]::FromRgb(250, 250, 250)
+# The tabs' own colors, as in bar.tsx.
+function Set-Look($isDark) {
+  $script:ink, $script:dim, $script:bad, $gray, $over, $line, $soft, $faint =
+    if ($isDark) { '#F4F4F5', '#A1A1AA', '#F87171', '#1F1F1F', '#292929', '#3A3A3A', '#8F8F98', '#7C7C84' }
+    else { '#09090B', '#71717A', '#DC2626', '#FAFAFA', '#F0F0F1', '#E4E4E7', '#8F8F98', '#A1A1AA' }
+  $script:rest = [Windows.Media.ColorConverter]::ConvertFromString($gray)
+  $script:lit = [Windows.Media.ColorConverter]::ConvertFromString($over)
+  $card.Background = $brush.ConvertFromString($gray); $card.BorderBrush = $brush.ConvertFromString($line)
+  $track.Background = $brush.ConvertFromString($line); $bar.Background = $brush.ConvertFromString($script:ink)
+  $glass.Foreground = $brush.ConvertFromString($soft); $hint.Foreground = $brush.ConvertFromString($faint)
+  # Windows draws a black cursor on a see-through field, whatever is behind it.
+  $field.Foreground = $brush.ConvertFromString($script:ink); $field.CaretBrush = $field.Foreground
+}
+Set-Look $false
+
+# Where the strip's right and bottom ends are, in dots. The app's window gives a place that is
+# right with nothing open beside the chat and one line in the message box. The pointer, just
+# clicked on the strip, gives one that is always right but moves with the hand: it is used
+# only where the two are far apart.
+function Get-Corner($told, $right, $bottom, $dots) {
+  $dot = New-Object Win+Dot
+  if ($null -ne $told.right -and $null -ne $told.down -and [Win]::GetCursorPos([ref]$dot)) {
+    $x = $dot.X + [double]$told.right * $dots; $y = $dot.Y + [double]$told.down * $dots
+    if ([Math]::Abs($x - $right) -gt 40 * $dots) { $right = $x }
+    if ([Math]::Abs($y - $bottom) -gt 14 * $dots) { $bottom = $y }
+  }
+  $right; $bottom
+}
 
 function Get-Slide($to, $ms) {
   $move = New-Object System.Windows.Media.Animation.DoubleAnimation($to, [TimeSpan]::FromMilliseconds($ms))
@@ -107,13 +136,13 @@ function Show-Hits($hits, $trouble) {
   foreach ($hit in $hits) {
     $row = New-Object System.Windows.Controls.Border
     $row.CornerRadius = 8; $row.Padding = '10,7'; $row.Cursor = 'Hand'; $row.Tag = $hit
-    $row.Background = New-Object System.Windows.Media.SolidColorBrush($rest)
+    $row.Background = New-Object System.Windows.Media.SolidColorBrush($script:rest)
     $words = New-Object System.Windows.Controls.StackPanel
-    [void]$words.Children.Add((New-Line $hit.title 14.4 '#09090B'))
-    [void]$words.Children.Add((New-Line "$($hit.when) $([char]0xB7) $($hit.why)" 13 '#71717A'))
+    [void]$words.Children.Add((New-Line $hit.title 14.4 $script:ink))
+    [void]$words.Children.Add((New-Line "$($hit.when) $([char]0xB7) $($hit.why)" 13 $script:dim))
     $row.Child = $words
-    $row.Add_MouseEnter({ $this.Background.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, (New-Object System.Windows.Media.Animation.ColorAnimation([Windows.Media.Color]::FromRgb(240, 240, 241), [TimeSpan]::FromMilliseconds(150)))) })
-    $row.Add_MouseLeave({ $this.Background.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, (New-Object System.Windows.Media.Animation.ColorAnimation($rest, [TimeSpan]::FromMilliseconds(150)))) })
+    $row.Add_MouseEnter({ $this.Background.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, (New-Object System.Windows.Media.Animation.ColorAnimation($script:lit, [TimeSpan]::FromMilliseconds(150)))) })
+    $row.Add_MouseLeave({ $this.Background.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, (New-Object System.Windows.Media.Animation.ColorAnimation($script:rest, [TimeSpan]::FromMilliseconds(150)))) })
     $row.Add_MouseLeftButtonUp({
       # Claude gets the keyboard back before the chat opens.
       [void][Win]::SetForegroundWindow($script:under)
@@ -122,7 +151,7 @@ function Show-Hits($hits, $trouble) {
     })
     [void]$list.Children.Add($row)
   }
-  if ($trouble) { $line = New-Line $trouble 13 '#DC2626'; $line.Margin = '10,8'; [void]$list.Children.Add($line) }
+  if ($trouble) { $line = New-Line $trouble 13 $script:bad; $line.Margin = '10,8'; [void]$list.Children.Add($line) }
   Set-Fold
 }
 function Close-Window {
@@ -139,7 +168,7 @@ function Start-Search {
   if ($text -eq '' -or $text -eq $script:asked) { return }
   $script:asked = $text; $script:number++
   Set-Busy $true
-  if (-not $list.Children.Count) { Show-Note 'Looking through your chats...' '#71717A' }
+  if (-not $list.Children.Count) { Show-Note 'Looking through your chats...' $script:dim }
   Send-Line @{ act = 'search'; number = $script:number; text = $text }
 }
 
@@ -176,9 +205,9 @@ $look.Add_Tick({
   $script:seen = $text
   if ($answer.number -ne $script:number) { return }
   if ($answer.step -ne 'busy') { Set-Busy $false }
-  if ($answer.step -eq 'failed') { Show-Note "Search failed: $($answer.error)" '#DC2626' }
+  if ($answer.step -eq 'failed') { Show-Note "Search failed: $($answer.error)" $script:bad }
   elseif (@($answer.hits).Count) { Show-Hits @($answer.hits) $answer.error }
-  elseif ($answer.step -eq 'done') { Show-Note "No chat fits that. Try other words. $($answer.error)".Trim() '#71717A' }
+  elseif ($answer.step -eq 'done') { Show-Note "No chat fits that. Try other words. $($answer.error)".Trim() $script:dim }
 })
 
 $win.Add_Loaded({
@@ -193,8 +222,10 @@ $win.Add_Loaded({
     $from = $scale.Transform((New-Object System.Windows.Point($rect.L, $rect.T))); $to = $scale.Transform((New-Object System.Windows.Point($rect.R, $rect.B)))
   }
   # 20 is the empty margin on every side.
-  $right = [Math]::Max($from.X + $script:wide + 10, $to.X - $script:side)
-  $bottom = [Math]::Max($from.Y + 200, $to.Y - 93)
+  $right, $bottom = $script:corner
+  if ($null -eq $right) { $right = $to.X - $script:side; $bottom = $to.Y - 93 }
+  $right = [Math]::Max($from.X + $script:wide + 10, $right)
+  $bottom = [Math]::Max($from.Y + 200, $bottom)
   $win.Left = $right + 20 - $win.Width
   $win.Top = $bottom + 20 - $win.Height
   $script:most = [Math]::Max(100, [Math]::Min(430, $bottom - $from.Y - 60))
@@ -244,7 +275,8 @@ function Show-Cover($told) {
   if ([Win]::DwmGetWindowAttribute([Win]::GetForegroundWindow(), 9, [ref]$rect, 16) -ne 0) { return $false }
   $dots = [System.Windows.Interop.HwndSource]::FromHwnd($script:self).CompositionTarget.TransformToDevice.M11
   $wide = [int](([double]$told.wide + 2) * $dots); $high = [int](36 * $dots)
-  $left = [int]($rect.R - ([double]$told.side + 1) * $dots) - $wide + [int](2 * $dots); $top = [int]($rect.B - 93 * $dots) - $high
+  $right, $bottom = Get-Corner $told ($rect.R - [double]$told.side * $dots) ($rect.B - 93 * $dots) $dots
+  $left = [int]($right - $dots) - $wide + [int](2 * $dots); $top = [int]$bottom - $high
   if ($wide -lt 50 -or $left -lt $rect.L -or $top -lt $rect.T) { return $false }
   $image = Get-Picture $left $top $wide $high
   $script:isCover = $true
@@ -284,6 +316,14 @@ $wait.Add_Tick({
   $script:wide = [double]$told.wide; $script:side = [double]$told.side
   $script:under = [Win]::GetForegroundWindow()
   $win.Width = $script:wide + 40
+  Set-Look ([bool]$told.isDark)
+  # The pointer is read now: by the time the window is laid out it has moved on.
+  $script:corner = $null
+  $rect = New-Object Win+Rect
+  if ([Win]::DwmGetWindowAttribute($script:under, 9, [ref]$rect, 16) -eq 0 -and ($rect.R - $rect.L) -gt 300) {
+    $dots = [System.Windows.Interop.HwndSource]::FromHwnd($script:self).CompositionTarget.TransformToDevice.M11
+    $script:corner = @(Get-Corner $told ($rect.R - $script:side * $dots) ($rect.B - 93 * $dots) $dots | ForEach-Object { $_ / $dots })
+  }
   $win.Show()
 })
 # Windows is slow the first time, so both are done once now: a one-dot picture, thrown away,

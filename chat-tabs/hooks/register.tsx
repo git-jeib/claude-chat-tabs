@@ -1,10 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Answer, Chat, Drop, Fit, Group, Hint, StripProps } from '../types'
-import { drawBar, layOut, ROOM } from './bar'
+import type { Answer, Chat, Drop, Fit, Group, Hint, Mark, StripProps } from '../types'
+import { drawBar, layOut, ROOM, skipOf } from './bar'
 import { findChats, wakeSearch } from './find'
 import { EASE_MS } from './mix'
+import { readMode } from './mode'
 import { move, without } from './move'
 
 // When this module started, to see what a slow first load waits for.
@@ -20,6 +21,9 @@ const tabs = atom({ plugin: 'chat-tabs', key: 'tabs' } as const, [], { shape: 't
 const groups = atom({ plugin: 'chat-tabs', key: 'groups' } as const, [], { shape: 'groups-1' })
 const current = atom({ plugin: 'chat-tabs', key: 'current' } as const, '', { shape: 'current-1' })
 const isHidden = atom({ plugin: 'chat-tabs', key: 'isHidden' } as const, false, { shape: 'hidden-1' })
+const isDark = atom({ plugin: 'chat-tabs', key: 'isDark' } as const, false, { shape: 'dark-1' })
+const DARK_KEY = 'isDark'
+const marks = atom({ plugin: 'chat-tabs', key: 'marks' } as const, {}, { shape: 'marks-1' })
 // The search window stands where the tabs are, so they are not drawn while it is open.
 const isSearching = atom({ plugin: 'chat-tabs', key: 'isSearching' } as const, false, { shape: 'searching-1' })
 const NO_HINT: Hint = { title: '', x: 0 }
@@ -211,6 +215,15 @@ let clickedAt = 0
 let stripColumns = 75
 let sideColumns = 12
 const COLUMN = 7.917
+const ROW = 17
+// Where on the strip the last click was. The pointer moves on, so it soon says nothing.
+let spot = { right: 0, down: 0, at: 0 }
+const SPOT_MS = 300
+const placeOf = () => ({
+  wide: Math.round(stripColumns * COLUMN),
+  side: Math.round(sideColumns * COLUMN),
+  ...(Date.now() - spot.at < SPOT_MS ? { right: Math.round(spot.right * COLUMN), down: Math.round(spot.down * ROW) } : {}),
+})
 // Only the newest search may show its answer.
 let searchNumber = 0
 
@@ -247,7 +260,7 @@ const openFound = async ($: EngineInterface, chat: Chat) => {
 const showWindow = async ($: EngineInterface) => {
   const file = warmFile
   warmFile = ''
-  await $.fs.write(file, JSON.stringify({ act: 'show', wide: Math.round(stripColumns * COLUMN), side: Math.round(sideColumns * COLUMN) }))
+  await $.fs.write(file, JSON.stringify({ act: 'show', isDark: await read($, isDark), ...placeOf() }))
 }
 
 // The picture of the tabs that hides the moment the app draws none, between two chats.
@@ -261,7 +274,7 @@ const switchCovered = async ($: EngineInterface, id: string) => {
   warmFile = ''
   const opened = new Promise<boolean>(resolve => (onOpened = resolve))
   await $.store.set(COVER_KEY, { file, until: Date.now() + 4000 })
-  await $.fs.write(file, JSON.stringify({ act: 'cover', link: linkTo(id), wide: Math.round(stripColumns * COLUMN), side: Math.round(sideColumns * COLUMN) }))
+  await $.fs.write(file, JSON.stringify({ act: 'cover', link: linkTo(id), ...placeOf() }))
   return Promise.race([opened, $.clock.sleep(1000).then(() => false)])
 }
 
@@ -449,17 +462,78 @@ const syncTabs = async ($: EngineInterface) => {
   if (hidden !== (await read($, isHidden))) await update($, isHidden, () => hidden)
 }
 
+// The app's own word for each chat, as on its sidebar. Every open chat runs this, so whichever
+// is first asks, and the rest read its answer from the store.
+const MARKS_KEY = 'marks'
+const MARKS_MS = 1400
+let isAsking = false
+const toMark = (state: unknown): Mark | undefined =>
+  state === 'working' ? 'working'
+    // One that waits for an answer, or failed, is done for now too.
+    : state === 'unread' || state === 'needs_input' || state === 'failed' ? 'done'
+    : undefined
+
+const askMarks = async ($: EngineInterface) => {
+  // The list leaves out the chat that asks.
+  const [others, own] = await Promise.all([
+    callApp($, 'list_sessions', { limit: 50 }),
+    callApp($, 'get_session', { session_id: 'self' }),
+  ])
+  const found: Record<string, Mark> = {}
+  for (const one of [...(Array.isArray(others) ? others : []), own] as { sessionId?: unknown; state?: unknown }[]) {
+    const mark = toMark(one?.state)
+    if (mark && typeof one.sessionId === 'string') found[one.sessionId] = mark
+  }
+  return found
+}
+
+const syncMarks = async ($: EngineInterface) => {
+  if (isAsking || (await read($, isHidden))) return
+  isAsking = true
+  try {
+    const last = (await $.store.get(MARKS_KEY)) as { at?: unknown; marks?: Record<string, Mark> } | null | undefined
+    let now = last?.marks ?? {}
+    if (!(Date.now() - Number(last?.at) < MARKS_MS)) {
+      // Said first, so no other chat asks at the same time.
+      await $.store.set(MARKS_KEY, { at: Date.now(), marks: now })
+      // An app that does not answer leaves no dot that could be wrong.
+      now = await askMarks($).catch(() => ({}))
+      await $.store.set(MARKS_KEY, { at: Date.now(), marks: now })
+    }
+    const open = await read($, tabs)
+    const mine = Object.fromEntries(open.flatMap(({ id }): [string, Mark][] => (now[id] ? [[id, now[id]]] : [])))
+    if (JSON.stringify(mine) !== JSON.stringify(await read($, marks))) await update($, marks, () => mine)
+  } finally {
+    isAsking = false
+  }
+}
+
+let lookedAt = 0
+const syncMode = async ($: EngineInterface) => {
+  if (Date.now() - lookedAt < 1000) return
+  lookedAt = Date.now()
+  const now = await readMode($).catch(() => undefined)
+  if (now === undefined || now === (await read($, isDark))) return
+  await update($, isDark, () => now)
+  // Kept, so the next chat starts in the right colors.
+  await $.store.set(DARK_KEY, now)
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     // The tabs come first, so they show as soon as the chat opens.
     const startedAt = Date.now()
+    if ((await $.store.get(DARK_KEY)) === true) await update($, isDark, () => true)
     await syncTabs($)
+    void syncMode($).catch(() => undefined)
     void $.store.set('lastStart', { loadedAt: LOADED_AT, startedAt, tabsAt: Date.now() }).catch(() => undefined)
     // A reload can end it halfway: the next start does it again.
     void markCurrent($).catch(() => undefined)
     // A reload closes an open search window without a word.
     await update($, isSearching, () => false)
     $.clock.every(1500, () => syncTabs($))
+    $.clock.every(1500, () => syncMode($))
+    $.clock.every(1500, () => syncMarks($))
     await $.command.register({
       name: 'tab-group',
       description: "Name this chat's tab group, or start one",
@@ -516,6 +590,8 @@ export const register: Register = on => {
       current: await read($, current),
       problem: await read($, problem),
       isHidden: hidden,
+      isDark: await read($, isDark),
+      marks: await read($, marks),
       width,
     }
 
@@ -529,10 +605,11 @@ export const register: Register = on => {
     const copy = drawBar({ Box, Text }, {
       ...props,
       width: inner,
-      items: hidden ? [] : layOut(props.tabs, props.groups, props.current, inner),
+      items: hidden ? [] : layOut(props.tabs, props.groups, props.current, inner, skipOf(props.tabs, props.groups, props.current, inner)),
       leftOf: item => item.x,
       glowOf: () => 0,
       dragged: '',
+      pulse: 1,
       fold: 0,
     })
 
@@ -552,14 +629,14 @@ export const register: Register = on => {
           <Box
             position="absolute"
             anchor="above"
-            bottom={2.4}
+            bottom={rows + 0.4}
             left={tipLeft - width - 3.3}
             width={tipWidth}
           >
             <Client
               key={`tip-${tip.x}`}
               module="./tip.tsx"
-              props={{ title: tip.title, width: tipWidth }}
+              props={{ title: tip.title, width: tipWidth, isDark: props.isDark }}
               width={tipWidth}
               height={1}
             />
@@ -570,7 +647,8 @@ export const register: Register = on => {
   })
 
   on('ui.message', { element: 'strip' }, async ($, e, next) => {
-    const data = (e.data ?? {}) as { act?: unknown; id?: unknown; title?: unknown; x?: unknown; to?: unknown; onto?: unknown }
+    const data = (e.data ?? {}) as { act?: unknown; id?: unknown; title?: unknown; x?: unknown; to?: unknown; onto?: unknown; right?: unknown; down?: unknown }
+    if (typeof data.right === 'number' && typeof data.down === 'number') spot = { right: data.right, down: data.down, at: Date.now() }
     if (data.act === 'drawn') {
       await uncover($)
       landing = landText($).catch(() => undefined)
